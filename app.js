@@ -1,5 +1,5 @@
-import {StudioStore,GitHub,Cache,DEFAULT_REPO,scanText,sealToken,unsealToken} from './store.js';
-import {buildArtTaskSheet,taskMarkdown,taskCSV,taskHTML} from './art-tasks.js';
+import {StudioStore,GitHub,Cache,DEFAULT_REPO,scanText,sealToken,unsealToken} from './store.js?v=d15f9773ac23';
+import {buildArtTaskSheet,taskMarkdown,taskCSV,taskHTML} from './art-tasks.js?v=a73fd235fe78';
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const str=v=>typeof v==='string'?v:v==null?'':JSON.stringify(v,null,2);
