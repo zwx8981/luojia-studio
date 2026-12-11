@@ -9,6 +9,7 @@ export class Cache{
   async open(){if(!globalThis.indexedDB)return null;if(!this.db)this.db=await new Promise((ok,no)=>{const q=indexedDB.open(this.name,1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);});return this.db;}
   async get(k){const db=await this.open();if(!db)return this.memory.get(k);return new Promise((ok,no)=>{const q=db.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);});}
   async set(k,v){const db=await this.open();if(!db){this.memory.set(k,structuredClone(v));return;}return new Promise((ok,no)=>{const t=db.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=ok;t.onerror=()=>no(t.error);});}
+  async update(k,fn){const db=await this.open();if(!db){const result=fn(structuredClone(this.memory.get(k)));this.memory.set(k,structuredClone(result));return result;}return new Promise((ok,no)=>{const t=db.transaction('kv','readwrite'),object=t.objectStore('kv'),q=object.get(k);let result;q.onsuccess=()=>{try{result=fn(q.result);object.put(result,k);}catch(e){t.abort();no(e);}};t.oncomplete=()=>ok(result);t.onerror=()=>no(t.error);});}
   async clear(){const db=await this.open();if(!db){this.memory.clear();return;}return new Promise((ok,no)=>{const t=db.transaction('kv','readwrite');t.objectStore('kv').clear();t.oncomplete=ok;t.onerror=()=>no(t.error);});}
 }
 export class GitHub{
@@ -20,7 +21,7 @@ export class GitHub{
   }
   async verify(){const info=await this.request('');if(!info.private)throw new Error('资料仓库必须为私有仓库。请先更改仓库可见性。');if(info.permissions?.push===false)throw new Error('此账号没有资料仓库写入权限。');return info;}
   async head(){const r=await this.request('git/ref/heads/main');const c=await this.request('git/commits/'+r.object.sha);return {sha:r.object.sha,tree:c.tree.sha};}
-  async manifest(head){const f=await this.request('contents/manifest.json?ref='+head.sha);return JSON.parse(td.decode(from64(f.content)));}
+  async manifest(head){const f=await this.request('contents/manifest.json?ref='+head.sha);return JSON.parse(td.decode(f.content?from64(f.content):await this.blob(f.sha)));}
   async blob(sha){const b=await this.request('git/blobs/'+sha);return from64(b.content);}
   async put(bytes){const b=await this.request('git/blobs',{method:'POST',body:{content:to64(bytes),encoding:'base64'}});return b.sha;}
   async commit(head,entries,message){const tree=await this.request('git/trees',{method:'POST',body:{base_tree:head.tree,tree:entries}});const commit=await this.request('git/commits',{method:'POST',body:{message,tree:tree.sha,parents:[head.sha]}});await this.request('git/refs/heads/main',{method:'PATCH',body:{sha:commit.sha,force:false}});return commit.sha;}
@@ -30,7 +31,7 @@ export class Conflict extends Error{constructor(id,expected,actual){super('此�
 const kinds=['chapter','fragment','character','setting','plan','foreshadow','relationship','location','event','illustration','issue','source_change','meta','route'];
 export function prepareSave(input,records,now=new Date().toISOString()){
   const {id,kind,expectedRevision,reason,evidence,acknowledge}=input,old=records.find(r=>r.id===id);
-  if(!/^[A-Za-z0-9_-]{1,100}$/.test(id||'')||!kinds.includes(kind)||!input.data||typeof input.data!=='object'||Array.isArray(input.data))throw new Error('记录格式不正确。');
+  if(['__proto__','constructor','prototype'].includes(id)||!/^[A-Za-z0-9_-]{1,100}$/.test(id||'')||!kinds.includes(kind)||!input.data||typeof input.data!=='object'||Array.isArray(input.data))throw new Error('记录格式不正确。');
   if((old?.revision||0)!==expectedRevision)throw new Conflict(id,expectedRevision,old?.revision||0);
   if(!reason?.trim())throw new Error('请填写修订说明。');
   const d=structuredClone(input.data);if(!['fact','setting','plan','idea'].includes(d.classification))throw new Error('请先选择内容分类。');
@@ -55,10 +56,10 @@ export function scanText(text,record={},config={}){const flags=[],lines=String(t
   return {flags:flags.slice(0,100),checklist,notice:'规则扫描仅提供定位提示。未命中不代表语义核验通过；请逐项回读并记录依据。'};
 }
 export class StudioStore{
-  constructor(remote,cache=new Cache(),onStatus=()=>{}){this.remote=remote;this.cache=cache;this.onStatus=onStatus;this.records=[];this.changes=[];this.config={};this.assets={};this.lock=Promise.resolve();this.urls=new Map();this.queue=[];}
+  constructor(remote,cache=new Cache(),onStatus=()=>{}){this.remote=remote;this.cache=cache;this.onStatus=onStatus;this.records=[];this.changes=[];this.config={};this.assets={};this.lock=Promise.resolve();this.urls=new Map();this.queue=[];this.inflight=new Map();this.jsonCache=new Map();}
   status(text,state='ok'){this.lastStatus={text,state};this.onStatus(this.lastStatus);}
-  async bytes(sha){let b=await this.cache.get('blob:'+sha);if(!b){b=await this.remote.blob(sha);await this.cache.set('blob:'+sha,b);}return b;}
-  async json(sha){return JSON.parse(td.decode(await this.bytes(sha)));}
+  async bytes(sha){if(!this.inflight.has(sha)){const task=(async()=>{let b=await this.cache.get('blob:'+sha);if(!b){if(!this.remote)throw new Error('这项资料尚未缓存，请连接 GitHub 后读取。');b=await this.remote.blob(sha);await this.cache.set('blob:'+sha,b);}return b;})();this.inflight.set(sha,task);task.finally(()=>this.inflight.delete(sha)).catch(()=>{});}return this.inflight.get(sha);}
+  async json(sha){if(!this.jsonCache.has(sha))this.jsonCache.set(sha,JSON.parse(td.decode(await this.bytes(sha))));return this.jsonCache.get(sha);}
   async load({offline=false}={}){const cached=await this.cache.get('snapshot');this.queue=await this.cache.get('queue')||[];if(cached){Object.assign(this,cached);this.status(offline?'本机备份模式':'正在核对云端版本','busy');}
     if(offline){if(!cached)throw new Error('本机尚无资料缓存。请先连接一次 GitHub，或导入完整备份。');this.status('本机模式 · 保存将进入待同步清单','offline');return this.data();}
     try{await this.refresh();return this.data();}catch(e){if(!cached)throw e;this.status('离线缓存 · '+e.message,'offline');return this.data();}}
@@ -69,8 +70,8 @@ export class StudioStore{
   async persist(){await this.cache.set('snapshot',{records:this.records,changes:this.changes,config:this.config,assets:this.assets,manifest:this.manifest,head:this.head});}
   async exclusive(fn){const p=this.lock.then(fn,fn);this.lock=p.catch(()=>{});return p;}
   async save(input){return this.exclusive(()=>this.saveNow(input));}
-  async saveNow(input){prepareSave(input,this.records);const op={...structuredClone(input),operationId:crypto.randomUUID(),queuedAt:new Date().toISOString()};this.queue.push(op);await this.cache.set('queue',this.queue);this.status('已暂存本机，正在同步','pending');try{const result=await this.commitInput(op);await this.removeQueued(op.operationId);return result;}catch(e){if(e instanceof Conflict||e.status===401||e.status===403||e.status===404){this.status(e instanceof Conflict?'有冲突待合并':'授权待检查','error');throw e;}this.status('修改保留在本机 · 待同步','pending');throw new Error('修改已保留在本机待同步清单；尚未确认云端保存。'+e.message);}}
-  async removeQueued(id){this.queue=this.queue.filter(x=>x.operationId!==id);await this.cache.set('queue',this.queue);this.status(this.queue.length?'有 '+this.queue.length+' 项待同步':'已与私有仓库同步',this.queue.length?'pending':'ok');}
+  async saveNow(input){prepareSave(input,this.records);const op={...structuredClone(input),operationId:crypto.randomUUID(),queuedAt:new Date().toISOString()};this.queue=await this.cache.update('queue',rows=>[...(rows||[]),op]);this.status('已暂存本机，正在同步','pending');try{const result=await this.commitInput(op);await this.removeQueued(op.operationId);return result;}catch(e){if(e instanceof Conflict||e.status===401||e.status===403||e.status===404){this.status(e instanceof Conflict?'有冲突待合并':'授权待检查','error');throw e;}this.status('修改保留在本机 · 待同步','pending');throw new Error('修改已保留在本机待同步清单；尚未确认云端保存。'+e.message);}}
+  async removeQueued(id){this.queue=await this.cache.update('queue',rows=>(rows||[]).filter(x=>x.operationId!==id));this.status(this.queue.length?'有 '+this.queue.length+' 项待同步':'已与私有仓库同步',this.queue.length?'pending':'ok');}
   async commitInput(input){for(let attempt=0;attempt<3;attempt++){await this.refresh();const previous=(this.manifest.operations||[]).find(x=>x.id===input.operationId);if(previous)return {records:previous.recordIds.map(id=>this.records.find(r=>r.id===id)).filter(Boolean),message:'已确认云端保存。'};
       const {pending,old}=prepareSave(input,this.records),m=structuredClone(this.manifest),entries=[],putJSON=async(path,obj)=>{const sha=await this.remote.put(te.encode(JSON.stringify(obj)));entries.push({path,mode:'100644',type:'blob',sha});return sha;};m.records||={};m.history||={};
       for(const r of pending){const sha=await putJSON('records/'+r.id+'.json',r);m.records[r.id]={sha,revision:r.revision,path:'records/'+r.id+'.json'};const version={id:crypto.randomUUID(),record_id:r.id,revision:r.revision,data:r.data,summary:input.reason,change_type:'修订',created_at:r.updatedAt};const vh=await putJSON('history/'+r.id+'/'+String(r.revision).padStart(6,'0')+'.json',version);(m.history[r.id]||=[]).unshift({sha:vh,revision:r.revision});}
@@ -78,7 +79,7 @@ export class StudioStore{
       m.changes=[...pending.map(r=>({record_id:r.id,revision:r.revision,summary:input.reason,change_type:'修订',created_at:r.updatedAt})),...(m.changes||[])];m.operations=[{id:input.operationId,recordIds:pending.map(r=>r.id)},...(m.operations||[])].slice(0,1000);m.updatedAt=new Date().toISOString();await putJSON('manifest.json',m);
       try{const sha=await this.remote.commit(this.head,entries,'修订 '+input.id+'：'+input.reason.slice(0,100));this.manifest=m;this.head={sha};const map=new Map(this.records.map(r=>[r.id,r]));pending.forEach(r=>map.set(r.id,r));this.records=[...map.values()];this.changes=[...pending.map(r=>({record_id:r.id,revision:r.revision,summary:input.reason,change_type:'修订',created_at:r.updatedAt})),...this.changes];await this.persist();return {records:pending,message:'已同步至私有仓库，历史版本已保留。'};}catch(e){if(![409,422].includes(e.status)||attempt===2)throw e;}
     }}
-  async sync(){return this.exclusive(async()=>{if(!this.remote)throw new Error('请先连接 GitHub。');for(const input of [...this.queue]){try{await this.commitInput(input);await this.removeQueued(input.operationId);}catch(e){this.status(e.message,'error');throw e;}}await this.refresh();return this.data();});}
+  async sync(){return this.exclusive(async()=>{if(!this.remote)throw new Error('请先连接 GitHub。');this.queue=await this.cache.get('queue')||[];for(const input of [...this.queue]){try{await this.commitInput(input);await this.removeQueued(input.operationId);}catch(e){this.status(e.message,'error');throw e;}}await this.refresh();return this.data();});}
   async discardQueued(id){await this.removeQueued(id);}
   async versions(id){const rows=[];for(const ref of this.manifest?.history?.[id]||[])rows.push(await this.json(ref.sha));const r=this.records.find(x=>x.id===id);if(r&&!rows.some(x=>x.revision===r.revision))rows.unshift({id:'current-snapshot',record_id:id,revision:r.revision,data:r.data,summary:'迁移时的实际快照',change_type:'当前基线',created_at:r.updatedAt});return {versions:rows.sort((a,b)=>b.revision-a.revision)};}
   async assetBytes(asset){return asset.bundleKey?from64((await this.json(asset.sha))[asset.bundleKey]):this.bytes(asset.sha);}
