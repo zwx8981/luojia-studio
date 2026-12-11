@@ -17,3 +17,7 @@
 无需安装依赖。Node.js 22+ 运行 `npm test`、`npm run check`。`npm run dev` 启动本地静态服务器。GitHub Pages 使用 main 分支根目录发布，无需 Actions 凭据或第三方服务。
 
 私有资料协议详见 [DATA-PROTOCOL.md](./DATA-PROTOCOL.md)。此应用面向个人创作；多人细粒度角色权限与后台常驻同步需要另行增加服务端。
+
+## 页面预览
+
+![连接界面](./docs/connect-preview.png)
