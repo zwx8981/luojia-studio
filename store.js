@@ -16,7 +16,8 @@ export class GitHub{
   #token;
   constructor(token,repo=DEFAULT_REPO,fetcher=fetch){if(!/^[\w.-]+\/[\w.-]+$/.test(repo))throw new Error('仓库名称格式不正确。');this.#token=token.trim();this.repo=repo;this.fetcher=fetcher;}
   async request(path,{method='GET',body}={}){
-    let res;try{res=await this.fetcher('https://api.github.com/repos/'+this.repo+'/'+path,{method,headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+this.#token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});}catch{throw Object.assign(new Error('暂时无法连接 GitHub，请检查网络；修改仍保留在本机。'),{network:true});}
+    const suffix=String(path||'').replace(/^\/+/,''),url='https://api.github.com/repos/'+this.repo+(suffix?'/'+suffix:'');
+    let res;try{res=await Reflect.apply(this.fetcher,globalThis,[url,{method,headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+this.#token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})}]);}catch(error){if(/invocation|receiver/i.test(error?.message||''))throw new Error('浏览器连接组件调用失败，请刷新到最新版后重试。');if(/ByteString|ISO-8859|headers/i.test(error?.message||''))throw new Error('令牌含无法识别的字符，请复制 GitHub 生成的完整令牌。');throw Object.assign(new Error('浏览器未能连接 api.github.com。请检查此域名的网络访问后重试。'),{network:true});}
     if(!res.ok){const d=await res.json().catch(()=>({}));throw Object.assign(new Error(res.status===401?'GitHub 授权已失效，请重新连接。':res.status===404?'无法读取私有资料仓库。请核对令牌是否已授权此仓库。':res.status===403?'GitHub 权限不足或请求受限。请检查 Contents 读写权限和请求额度。':d.message||'GitHub 请求失败。'),{status:res.status});}return res.json();
   }
   async verify(){const info=await this.request('');if(!info.private)throw new Error('资料仓库必须为私有仓库。请先更改仓库可见性。');if(info.permissions?.push===false)throw new Error('此账号没有资料仓库写入权限。');return info;}
